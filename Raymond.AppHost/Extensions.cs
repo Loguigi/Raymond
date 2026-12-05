@@ -1,18 +1,34 @@
 using Aspire.Hosting.Docker;
 using Aspire.Hosting.Docker.Resources.ComposeNodes;
+using Aspire.Hosting.Docker.Resources.ServiceNodes;
+using Aspire.Hosting.Dotnet;
 
 namespace Raymond.AppHost;
 
 public static class Extensions
 {
-    private static void UnlessStopped(DockerComposeServiceResource _, Service service) =>
-        service.Restart = "unless-stopped";
+    private static Action<DockerComposeServiceResource, Service> ConfigureDockerService(string dockerSocketSource)
+    {
+        return (_, service) =>
+        {
+            service.Restart = "unless-stopped";
 
-    public static IResourceBuilder<ProjectResource> AddRaymondDiscordBot(
+            service.Volumes.Add(new Volume
+            {
+                Name = "docker-socket",
+                Type = "bind",
+                Source = dockerSocketSource,
+                Target = "/var/run/docker.sock",
+                ReadOnly = false
+            });
+        };
+    }
+
+    public static IResourceBuilder<DotnetProjectResource> AddRaymondDiscordBot(
         this IDistributedApplicationBuilder builder,
         IResourceBuilder<IResourceWithConnectionString> sql)
     {
-        var bot = builder.AddProject<Projects.Raymond_Bot>("raymond-bot");
+        var bot = builder.AddDotnetProject("raymond-bot", "../Raymond.Bot/Raymond.Bot.csproj");
 
         var token = builder.AddParameter("RaymondToken", true);
         var adminId = builder.AddParameter("DiscordAdminId", true);
@@ -22,6 +38,9 @@ public static class Extensions
         var birthdaysCron = builder.AddParameter("SchedulingBirthdays");
         var guildEventsCron = builder.AddParameter("SchedulingGuildEvents");
 
+        builder.AddParameter("DockerSocketSource");
+        var dockerSocketSource = builder.Configuration["Parameters:DockerSocketSource"] ?? string.Empty;
+
         return bot
             .WithReference(sql)
             .WithEnvironment("RaymondToken", token)
@@ -30,6 +49,7 @@ public static class Extensions
             .WithEnvironment("Scheduling__DiscordSync", discordSyncCron)
             .WithEnvironment("Scheduling__Birthdays", birthdaysCron)
             .WithEnvironment("Scheduling__GuildEvents", guildEventsCron)
-            .PublishAsDockerComposeService(UnlessStopped);
+            .WithEnvironment("DOCKER_HOST", "unix:///var/run/docker.sock")
+            .PublishAsDockerComposeService(ConfigureDockerService(dockerSocketSource));
     }
 }
